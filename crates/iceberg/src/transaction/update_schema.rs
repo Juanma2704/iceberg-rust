@@ -22,8 +22,8 @@ use async_trait::async_trait;
 use typed_builder::TypedBuilder;
 
 use crate::spec::{
-    ListType, Literal, MapType, NestedField, NestedFieldRef, SCHEMA_NAME_DELIMITER, Schema,
-    StructType, Type,
+    ListType, Literal, MapType, NestedField, NestedFieldRef, PrimitiveType, SCHEMA_NAME_DELIMITER,
+    Schema, StructType, Type,
 };
 use crate::table::Table;
 use crate::transaction::action::{ActionCommit, TransactionAction};
@@ -116,6 +116,7 @@ impl AddColumn {
 pub struct UpdateSchemaAction {
     additions: Vec<AddColumn>,
     deletes: Vec<String>,
+    promotions: Vec<(String, Type)>,
 }
 
 impl UpdateSchemaAction {
@@ -124,7 +125,15 @@ impl UpdateSchemaAction {
         Self {
             additions: Vec::new(),
             deletes: Vec::new(),
+            promotions: Vec::new(),
         }
+    }
+
+    /// Widen a root-level primitive column in place (`int` to `long`; `float` to `double`).
+    /// The field id is kept, so older data files still read through type promotion.
+    pub fn promote_column(mut self, name: impl ToString, to: Type) -> Self {
+        self.promotions.push((name.to_string(), to));
+        self
     }
 
     // --- Root-level additions ---
@@ -452,6 +461,37 @@ impl TransactionAction for UpdateSchemaAction {
             None,
         );
 
+        // --- 4b. Promote root-level primitive types in place ---
+        let new_fields = new_fields
+            .into_iter()
+            .map(|field| {
+                let Some((_, to)) = self.promotions.iter().find(|(name, _)| *name == field.name)
+                else {
+                    return Ok(field);
+                };
+                let widens = matches!(
+                    (field.field_type.as_ref(), to),
+                    (
+                        Type::Primitive(PrimitiveType::Int),
+                        Type::Primitive(PrimitiveType::Long)
+                    ) | (
+                        Type::Primitive(PrimitiveType::Float),
+                        Type::Primitive(PrimitiveType::Double)
+                    )
+                );
+                if !widens {
+                    return Err(Error::new(
+                        ErrorKind::PreconditionFailed,
+                        format!("Cannot promote column {} to the requested type", field.name),
+                    ));
+                }
+                Ok(Arc::new(NestedField {
+                    field_type: Box::new(to.clone()),
+                    ..(*field).clone()
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
         // --- 5. Build the new schema ---
         let schema = Schema::builder()
             .with_fields(new_fields)
@@ -649,9 +689,12 @@ mod tests {
 
         // Verify requirement.
         assert_eq!(requirements.len(), 1);
-        assert_eq!(requirements[0], TableRequirement::CurrentSchemaIdMatch {
-            current_schema_id: table.metadata().current_schema().schema_id()
-        });
+        assert_eq!(
+            requirements[0],
+            TableRequirement::CurrentSchemaIdMatch {
+                current_schema_id: table.metadata().current_schema().schema_id()
+            }
+        );
     }
 
     #[tokio::test]
