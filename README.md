@@ -19,6 +19,8 @@
 
 # Apache Iceberg™ Rust
 
+> **Modified fork.** This is a modified copy of [apache/iceberg-rust](https://github.com/apache/iceberg-rust), used by [Radian](https://github.com/Juanma2704/radian). It is not an Apache Software Foundation release and is not endorsed by the ASF. It is licensed under the Apache License 2.0 (see `LICENSE` and `NOTICE`). Changes against upstream are in this repository's git history; the latest is `fix(catalog-rest)`: an S3 `storage-credentials` entry with no keys falls back to the catalog's static keys (`crates/catalog/rest/src/credential.rs`).
+
 
 
 Rust implementation of [Apache Iceberg™](https://iceberg.apache.org/).
