@@ -51,13 +51,27 @@ pub(crate) fn has_vended_credentials(
     config: &HashMap<String, String>,
     entries: Option<&[StorageCredential]>,
 ) -> bool {
-    entries.is_some_and(|entries| !entries.is_empty())
-        || config.keys().any(|key| {
-            key == ADLS_SAS_TOKEN
-                || key == GCS_TOKEN
-                || key.starts_with("adls.sas-token.")
-                || matches!(key.as_str(), "s3.access-key-id" | "s3.secret-access-key")
-        })
+    entries.is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry_has_credentials(&entry.config))
+    }) || config.keys().any(|key| {
+        key == ADLS_SAS_TOKEN
+            || key == GCS_TOKEN
+            || key.starts_with("adls.sas-token.")
+            || matches!(key.as_str(), "s3.access-key-id" | "s3.secret-access-key")
+    })
+}
+
+/// An S3 entry with only endpoint and region (STS off) carries no keys, so the
+/// catalog's static keys stay in force; GCS and ADLS entries count as before.
+fn entry_has_credentials(config: &HashMap<String, String>) -> bool {
+    let has_s3_keys =
+        config.contains_key("s3.access-key-id") && config.contains_key("s3.secret-access-key");
+    let has_other = config
+        .keys()
+        .any(|key| key == ADLS_SAS_TOKEN || key == GCS_TOKEN || key.starts_with("adls.sas-token."));
+    has_s3_keys || has_other || !config.keys().any(|key| key.starts_with("s3."))
 }
 
 /// Other backends retain static authentication.
@@ -755,6 +769,37 @@ mod tests {
 
     fn gcs_config(token: &str) -> HashMap<String, String> {
         HashMap::from([(GCS_TOKEN.into(), token.into())])
+    }
+
+    fn s3_entry(pairs: &[(&str, &str)]) -> StorageCredential {
+        StorageCredential {
+            prefix: "s3://bucket/table/".into(),
+            config: pairs
+                .iter()
+                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn vended_s3_entry_without_keys_keeps_static_keys() {
+        let endpoint_only = [s3_entry(&[
+            ("s3.endpoint", "http://store:8333"),
+            ("s3.region", "us-east-1"),
+        ])];
+        assert!(!has_vended_credentials(
+            &HashMap::new(),
+            Some(&endpoint_only)
+        ));
+        assert!(!has_vended_credentials(&HashMap::new(), Some(&[])));
+        let keyed = [s3_entry(&[
+            ("s3.access-key-id", "id"),
+            ("s3.secret-access-key", "secret"),
+            ("s3.session-token", "token"),
+        ])];
+        assert!(has_vended_credentials(&HashMap::new(), Some(&keyed)));
+        let half = [s3_entry(&[("s3.access-key-id", "id")])];
+        assert!(!has_vended_credentials(&HashMap::new(), Some(&half)));
     }
 
     #[test]
